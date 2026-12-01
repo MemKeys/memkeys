@@ -82,11 +82,10 @@ Age is measured from the read's point-in-time viewpoint
 
 ## Linter cache
 
-The augmented read (ISI-7813) folds an `applicable_linters` block into
+The augmented read folds an `applicable_linters` block into
 fetch/search responses. The resolved set per `(tenant, in-scope project set)`
 is cached for a short TTL so the attachment adds an in-memory lookup — not a
-`list_linters` store round-trip — to the common live-head read (Golden Path C,
-ISI-7814).
+`list_linters` store round-trip — to the common live-head read (Golden Path C).
 
 | Variable | Default | Purpose |
 |---|---|---|
