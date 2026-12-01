@@ -193,7 +193,7 @@ A linter is written with `memory_store` like any other fact — the only
 distinguishing choices are the fact **type**, the **scope** (expressed through
 entity keys), and the **body** (the rule itself). Its lineage: the rule shape
 and storage model are **ADR-0004**; the `applicable_linters` resolver is Golden
-Path B (ISI-7813). The Solisol CLI rule schema this body aligns with is credited
+Path B. The Solisol CLI rule schema this body aligns with is credited
 to **Jessica Andersson (Solisol)**.
 
 - **Type** — `fact.type` is `"linter"`.
