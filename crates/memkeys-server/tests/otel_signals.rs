@@ -239,6 +239,7 @@ async fn keyed_read_emits_the_catalog_trace() {
             "t-1",
             &KeyedQuery {
                 keys: vec![(EntityKey::Project, "proj-1".into())],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Default::default(),
@@ -345,6 +346,7 @@ async fn catalog_metrics_are_emitted_with_registry_attributes() {
             "t-1",
             &KeyedQuery {
                 keys: vec![(EntityKey::Project, "proj-1".into())],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Default::default(),

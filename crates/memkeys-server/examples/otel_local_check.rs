@@ -87,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "t-demo",
             &KeyedQuery {
                 keys: vec![(EntityKey::Project, "paperclip".into())],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Default::default(),

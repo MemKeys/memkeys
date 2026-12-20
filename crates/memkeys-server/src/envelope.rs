@@ -84,6 +84,15 @@ pub struct EntityHints {
     /// A2A only; hint, corroborated, never written as a verified key.
     #[serde(default)]
     pub counterpart_agent: Option<String>,
+    /// Generic client-asserted labels (c2): an arbitrary `(key, value)` map the
+    /// client owns. Unlike the custody key `agent`, labels are accepted
+    /// verbatim (never server-overwritten); the server validates shape only
+    /// (charset/length/count/no-collision — pipeline.rs `validate_labels`). A
+    /// malformed label is a hard reject, not a silently-dropped hint: a label
+    /// the client believes it asserted but that never persisted would make the
+    /// fact unfindable by that label with no signal.
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 /// `fact` block. `body` is REQUIRED — the one thing only the producer can supply.

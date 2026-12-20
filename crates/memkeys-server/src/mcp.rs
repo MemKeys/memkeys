@@ -283,6 +283,24 @@ async fn tool_fetch(
         .filter_map(|(name, ek)| args[name].as_str().map(|v| (*ek, v.to_string())))
         .collect();
 
+    // Generic label filters (c2): every `entity.labels.<k>` arg. Rejects a
+    // non-string label value (transport parity with HTTP + the scope path),
+    // never silently dropping it — a vanished filter would widen the result.
+    let mut labels: Vec<(String, String)> = Vec::new();
+    if let Some(obj) = args.as_object() {
+        for (name, v) in obj {
+            if let Some(k) = name.strip_prefix("entity.labels.") {
+                let Some(val) = v.as_str() else {
+                    return Err(WireError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("entity.labels.{k} must be a string"),
+                    ));
+                };
+                labels.push((k.to_string(), val.to_string()));
+            }
+        }
+    }
+
     // §7.2 documents `type`; accept `fact_type` as a legacy alias (ISI-6134 B1).
     let fact_type = match args["type"].as_str().or_else(|| args["fact_type"].as_str()) {
         Some(ft) => Some(
@@ -316,6 +334,7 @@ async fn tool_fetch(
 
     let query = KeyedQuery {
         keys,
+        labels,
         fact_type,
         as_of,
         valid,
@@ -482,6 +501,7 @@ async fn tool_search(
         ("entity.service", EntityKey::Service),
     ];
     let mut scope: Vec<(EntityKey, String)> = Vec::new();
+    let mut labels: Vec<(String, String)> = Vec::new();
     let mut fact_type: Option<FactType> = None;
     if let Some(obj) = args["scope"].as_object() {
         for (k, v) in obj {
@@ -498,6 +518,9 @@ async fn tool_search(
             };
             if let Some((_, ek)) = KEY_MAP.iter().find(|(name, _)| name == k) {
                 scope.push((*ek, val.to_string()));
+            } else if let Some(label_key) = k.strip_prefix("entity.labels.") {
+                // Generic label scope filter (c2): `scope.entity.labels.<k>`.
+                labels.push((label_key.to_string(), val.to_string()));
             } else if k == "fact.type" || k == "type" {
                 fact_type = Some(
                     serde_json::from_value(Value::String(val.to_string())).map_err(|_| {
@@ -542,6 +565,7 @@ async fn tool_search(
     let req = SearchRequest {
         query,
         scope,
+        labels,
         fact_type,
         k,
         as_of,

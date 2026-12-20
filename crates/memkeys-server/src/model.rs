@@ -101,6 +101,14 @@ pub struct EntityKeys {
     pub service: Option<String>,
     /// A2A counterpart — hint-only, stored separately, never a verified key.
     pub counterpart_agent: Option<String>,
+    /// Generic client-asserted labels (c2): an arbitrary `(key, value)` map the
+    /// client owns, a queryable filter dimension alongside the fixed keys
+    /// above. Validated for shape in the pipeline (charset/length/count/
+    /// no-collision) but NEVER server-overwritten — unlike `agent`, the server
+    /// is not the authority on a label's value. A `BTreeMap` so the echo order
+    /// (`entity_keys_resolved`) and the live-head-irrelevant storage are both
+    /// deterministic.
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 impl EntityKeys {
@@ -136,6 +144,24 @@ impl EntityKeys {
         .into_iter()
         .filter_map(|(name, v)| v.map(|v| (name, v)))
         .collect()
+    }
+
+    /// The full resolved-key echo for `entity_keys_resolved` (§7.1): every
+    /// canonical key of [`resolved`], then each generic label flattened as
+    /// `labels.<k>`. Owned pairs (label keys are not `'static`). Canonical-first
+    /// so a label named like a canonical key can never shadow it in the echo —
+    /// and label keys that collide with a canonical name are rejected at write
+    /// time anyway (pipeline.rs), so this is belt-and-suspenders.
+    pub fn resolved_all(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .resolved()
+            .into_iter()
+            .map(|(name, v)| (name.to_string(), v.to_string()))
+            .collect();
+        for (k, v) in &self.labels {
+            out.push((format!("labels.{k}"), v.clone()));
+        }
+        out
     }
 }
 
@@ -184,6 +210,11 @@ pub struct FactRecord {
     pub entity_run: Option<String>,
     pub entity_thread: Option<String>,
     pub entity_service: Option<String>,
+    /// Generic client-asserted labels (c2), persisted as a JSONB column
+    /// (migration 0009). `sqlx::types::Json` decodes the column into the map
+    /// and re-serializes it transparently in the wire response. Always selected
+    /// via the shared `FACT_COLUMNS`/`FACT_COLUMNS_ALIAS` lists (pg.rs).
+    pub entity_labels: sqlx::types::Json<std::collections::BTreeMap<String, String>>,
     pub keyed: bool,
     pub provenance_principal: String,
 }
@@ -201,6 +232,7 @@ impl FactRecord {
             thread: self.entity_thread.clone(),
             service: self.entity_service.clone(),
             counterpart_agent: None,
+            labels: self.entity_labels.0.clone(),
         }
     }
 }
@@ -222,6 +254,12 @@ pub enum Validity {
 #[derive(Debug, Clone)]
 pub struct KeyedQuery {
     pub keys: Vec<(EntityKey, String)>,
+    /// Generic label filters (c2): `(key, value)` pairs ANDed with `keys` and
+    /// the tenant floor. A record matches iff its `entity_labels` map contains
+    /// every pair (JSONB `@>` containment on Postgres). A label filter counts
+    /// toward the "≥1 key" minimum of op-1, so a fetch with only labels and no
+    /// canonical key is a valid query.
+    pub labels: Vec<(String, String)>,
     pub fact_type: Option<FactType>,
     /// Point-in-time replay (§5.3): both bi-temporal axes ≤ as_of.
     pub as_of: Option<DateTime<Utc>>,

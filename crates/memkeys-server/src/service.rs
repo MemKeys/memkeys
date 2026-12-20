@@ -35,8 +35,9 @@ use opentelemetry::trace::{Span, SpanKind, Status, TraceContextExt};
 pub struct IngestReceipt {
     pub fact_id: uuid::Uuid,
     pub keyed: bool,
-    /// `(entity.* wire name, resolved value)` pairs (§7.1).
-    pub entity_keys_resolved: Vec<(&'static str, String)>,
+    /// `(entity.* wire name, resolved value)` pairs (§7.1), including generic
+    /// labels flattened as `labels.<k>` (c2).
+    pub entity_keys_resolved: Vec<(String, String)>,
     /// True when this ingest was a retried flush that resolved to an existing
     /// row (no duplicate stored).
     pub duplicate: bool,
@@ -592,12 +593,7 @@ impl MemKeysService {
         Ok(IngestReceipt {
             fact_id: fact.id,
             keyed,
-            entity_keys_resolved: fact
-                .entity
-                .resolved()
-                .into_iter()
-                .map(|(k, v)| (k, v.to_string()))
-                .collect(),
+            entity_keys_resolved: fact.entity.resolved_all(),
             duplicate: commit_result == CommitOutcome::Duplicate,
         })
     }
@@ -995,6 +991,9 @@ impl MemKeysService {
 pub struct SearchRequest {
     pub query: String,
     pub scope: Vec<(EntityKey, String)>,
+    /// Generic label scope filters (c2): `scope.entity.labels.<k>=<v>` pairs,
+    /// ANDed with `scope` to narrow the candidate id set before the ANN pass.
+    pub labels: Vec<(String, String)>,
     pub fact_type: Option<FactType>,
     pub k: usize,
     pub as_of: Option<chrono::DateTime<chrono::Utc>>,
@@ -1024,9 +1023,9 @@ impl SemanticHit {
         let entity: serde_json::Map<String, serde_json::Value> = self
             .record
             .entity_keys()
-            .resolved()
+            .resolved_all()
             .into_iter()
-            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
             .collect();
         serde_json::json!({
             "fact.id": self.record.id,
@@ -1112,9 +1111,9 @@ impl ResolvedLinter {
         let entity: serde_json::Map<String, serde_json::Value> = self
             .record
             .entity_keys()
-            .resolved()
+            .resolved_all()
             .into_iter()
-            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
             .collect();
         serde_json::json!({
             "scope": self.scope.as_str(),
@@ -1386,11 +1385,12 @@ impl MemKeysService {
         // honored on the All path by the vector tier's `ingested_at <= as_of`
         // filter below, so an unscoped `as_of` search is temporally bounded
         // (ISI-6172 / CR ISI-6168 B1), not a silent newer-than-as_of read.
-        let candidates = if req.scope.is_empty() {
+        let candidates = if req.scope.is_empty() && req.labels.is_empty() {
             CandidateSet::All
         } else {
             let kq = KeyedQuery {
                 keys: req.scope.clone(),
+                labels: req.labels.clone(),
                 fact_type: req.fact_type,
                 as_of: req.as_of,
                 valid: Validity::All, // scope is a candidate filter, not a read
@@ -1745,6 +1745,7 @@ mod tests {
     fn keyed_query_defaults() {
         let q = KeyedQuery {
             keys: vec![(EntityKey::Issue, "i1".into())],
+            labels: vec![],
             fact_type: None,
             as_of: None,
             valid: Validity::default(),
@@ -1816,6 +1817,7 @@ mod tests {
         let req = SearchRequest {
             query: "postgres".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -1858,6 +1860,7 @@ mod tests {
         let req = SearchRequest {
             query: "postgres database durability".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -1910,6 +1913,7 @@ mod tests {
         let req = SearchRequest {
             query: "console.log regex rule".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -2064,6 +2068,7 @@ mod tests {
         let svc = MemKeysService::new(store.clone()).with_semantic(embedder.clone(), index.clone());
         let keyed = KeyedQuery {
             keys: vec![(EntityKey::Run, "r".into())],
+            labels: vec![],
             fact_type: None,
             as_of: None,
             valid: Validity::All,
@@ -2072,6 +2077,7 @@ mod tests {
         let sem = SearchRequest {
             query: "postgres database durability".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -2114,6 +2120,7 @@ mod tests {
         let req = SearchRequest {
             query: "postgres database durability".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -2156,6 +2163,7 @@ mod tests {
         let req = SearchRequest {
             query: "my favorite database for storage".into(),
             scope: vec![],
+            labels: vec![],
             fact_type: None,
             k: 10,
             as_of: None,
@@ -2176,6 +2184,7 @@ mod tests {
                 &SearchRequest {
                     query: "my favorite database for storage".into(),
                     scope: vec![],
+                    labels: vec![],
                     fact_type: None,
                     k: 10,
                     as_of: Some(between),

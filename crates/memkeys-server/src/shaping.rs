@@ -58,8 +58,8 @@ pub const DEFAULT_RESPONSE_CEILING_BYTES: usize = 64 * 1024;
 pub fn shape_fact(record: &FactRecord, view: View, body_max_chars: usize) -> ShapedFact {
     let (snippet, truncated) = snippet(&record.body, body_max_chars);
     let mut entity_keys = std::collections::BTreeMap::new();
-    for (name, value) in record.entity_keys().resolved() {
-        entity_keys.insert(name.to_string(), value.to_string());
+    for (name, value) in record.entity_keys().resolved_all() {
+        entity_keys.insert(name, value);
     }
     ShapedFact {
         fact_id: record.id,
@@ -251,6 +251,7 @@ mod tests {
             entity_run: None,
             entity_thread: None,
             entity_service: None,
+            entity_labels: sqlx::types::Json(Default::default()),
             keyed: true,
             provenance_principal: "agent-a".into(),
         }
