@@ -606,9 +606,11 @@ impl MemKeysService {
         caller_tenant: &str,
         query: &KeyedQuery,
     ) -> Result<Vec<crate::model::FactRecord>, QueryError> {
-        if query.keys.is_empty() {
+        // At least one key is required (§7.2). A generic label filter (c2)
+        // counts toward that minimum, so a label-only fetch is a valid query.
+        if query.keys.is_empty() && query.labels.is_empty() {
             return Err(QueryError::Invalid {
-                reason: "at least one entity.* key is required".into(),
+                reason: "at least one entity.* key (or entity.labels.<k>) is required".into(),
             });
         }
         if query.limit <= 0 || query.limit > crate::model::KeyedQuery::MAX_LIMIT {
@@ -1809,6 +1811,30 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_min_key_guard_accepts_label_only_rejects_empty() {
+        let svc = MemKeysService::new(Arc::new(MemStore::new()));
+        let mk = |keys: Vec<(EntityKey, String)>, labels: Vec<(String, String)>| KeyedQuery {
+            keys,
+            labels,
+            fact_type: None,
+            as_of: None,
+            valid: Validity::Current,
+            limit: KeyedQuery::DEFAULT_LIMIT,
+        };
+        // Neither keys nor labels → rejected.
+        assert!(matches!(
+            svc.fetch_by_keys("t", &mk(vec![], vec![])).await,
+            Err(QueryError::Invalid { .. })
+        ));
+        // A label filter alone satisfies the >=1-key minimum (c2): the guard
+        // passes (empty result from the empty store, not an Invalid error).
+        assert!(svc
+            .fetch_by_keys("t", &mk(vec![], vec![("wing".into(), "payments".into())]))
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
