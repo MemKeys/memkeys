@@ -368,7 +368,7 @@ async fn traverse_from_a_label_node_reaches_the_fact() {
         &envelope(gw_flush(
             Some("status"),
             "labeled",
-            serde_json::json!({ "project": "proj-1", "labels": { "env": "prod" } }),
+            serde_json::json!({ "project": "proj-1", "run": "run-1", "labels": { "env": "prod" } }),
         )),
     )
     .await;
