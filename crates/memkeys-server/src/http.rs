@@ -475,6 +475,18 @@ fn build_keyed_query(params: &HashMap<String, String>) -> Result<KeyedQuery, Str
         .filter_map(|(name, ek)| params.get(*name).map(|v| (*ek, v.clone())))
         .collect();
 
+    // Generic label filters (c2): every `entity.labels.<k>=<v>` param. A flat
+    // param map is enough — each `<k>` is a distinct param name, so repeating
+    // the family (different keys) just yields multiple entries; a label filter
+    // counts toward the "≥1 key" minimum (enforced in the service layer).
+    let labels: Vec<(String, String)> = params
+        .iter()
+        .filter_map(|(name, v)| {
+            name.strip_prefix("entity.labels.")
+                .map(|k| (k.to_string(), v.clone()))
+        })
+        .collect();
+
     // §7.2 documents `type`; accept `fact_type` as a legacy alias (ISI-6134 B1).
     let fact_type = match params.get("type").or_else(|| params.get("fact_type")) {
         Some(ft) => Some(
@@ -509,6 +521,7 @@ fn build_keyed_query(params: &HashMap<String, String>) -> Result<KeyedQuery, Str
 
     Ok(KeyedQuery {
         keys,
+        labels,
         fact_type,
         as_of,
         valid,
@@ -620,7 +633,11 @@ struct SearchReqWire {
 }
 
 /// The parsed §7.4 scope: ANDed `entity.*` keys + an optional `fact.type`.
-type SearchScope = (Vec<(EntityKey, String)>, Option<FactType>);
+type SearchScope = (
+    Vec<(EntityKey, String)>,
+    Vec<(String, String)>,
+    Option<FactType>,
+);
 
 /// Parse the §7.4 `scope` map → `(entity.* keys, fact.type)`. Unknown scope
 /// keys are rejected rather than silently ignored (a mis-typed filter would
@@ -638,10 +655,14 @@ fn parse_search_scope(scope: &HashMap<String, String>) -> Result<SearchScope, St
         ("entity.service", EntityKey::Service),
     ];
     let mut keys = Vec::new();
+    let mut labels = Vec::new();
     let mut fact_type = None;
     for (k, v) in scope {
         if let Some((_, ek)) = KEY_MAP.iter().find(|(name, _)| name == k) {
             keys.push((*ek, v.clone()));
+        } else if let Some(label_key) = k.strip_prefix("entity.labels.") {
+            // Generic label scope filter (c2): `scope.entity.labels.<k>`.
+            labels.push((label_key.to_string(), v.clone()));
         } else if k == "fact.type" || k == "type" {
             fact_type = Some(
                 serde_json::from_value(serde_json::Value::String(v.clone()))
@@ -654,7 +675,7 @@ fn parse_search_scope(scope: &HashMap<String, String>) -> Result<SearchScope, St
             return Err(format!("unknown scope key: {k}"));
         }
     }
-    Ok((keys, fact_type))
+    Ok((keys, labels, fact_type))
 }
 
 async fn search(
@@ -662,7 +683,7 @@ async fn search(
     Extension(principal): Extension<Principal>,
     Json(body): Json<SearchReqWire>,
 ) -> Response {
-    let (scope, fact_type) = match parse_search_scope(&body.scope) {
+    let (scope, labels, fact_type) = match parse_search_scope(&body.scope) {
         Ok(s) => s,
         Err(reason) => {
             return wire_response(WireError::new(ErrorCode::InvalidArgument, reason));
@@ -692,6 +713,7 @@ async fn search(
     let req = SearchRequest {
         query: body.query,
         scope,
+        labels,
         fact_type,
         k: body.k.unwrap_or(SearchRequest::DEFAULT_K),
         as_of,

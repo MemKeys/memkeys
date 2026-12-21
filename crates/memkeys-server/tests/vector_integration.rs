@@ -224,6 +224,7 @@ async fn flush_semantic_makes_a_just_stored_fact_deterministically_searchable() 
     let req = SearchRequest {
         query: "flush makes this fact searchable".into(),
         scope: vec![],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: None,
@@ -274,6 +275,7 @@ async fn semantic_search_disabled_is_feature_disabled() {
     let req = SearchRequest {
         query: "anything".into(),
         scope: vec![],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: None,
@@ -308,6 +310,7 @@ async fn fused_search_ranks_cross_path_agreement_first() {
 
     let keyed = KeyedQuery {
         keys: vec![(EntityKey::Run, "r".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::All,
@@ -316,6 +319,7 @@ async fn fused_search_ranks_cross_path_agreement_first() {
     let sem = SearchRequest {
         query: "postgres database durability".into(),
         scope: vec![],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: None,
@@ -345,6 +349,7 @@ async fn fused_search_includes_graph_path() {
 
     let keyed = KeyedQuery {
         keys: vec![(EntityKey::Run, "r".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::All,
@@ -353,6 +358,7 @@ async fn fused_search_includes_graph_path() {
     let sem = SearchRequest {
         query: "postgres database durability".into(),
         scope: vec![],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: None,
@@ -410,6 +416,7 @@ async fn as_of_scopes_out_facts_unknown_at_query_time() {
     let req = SearchRequest {
         query: "postgres".into(),
         scope: vec![(EntityKey::Run, "r".into())],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: Some(cutoff),
@@ -450,6 +457,7 @@ async fn as_of_scopes_out_facts_on_the_unscoped_whole_tenant_path() {
     let req = SearchRequest {
         query: "postgres".into(),
         scope: vec![],
+        labels: vec![],
         fact_type: None,
         k: 10,
         as_of: Some(cutoff),

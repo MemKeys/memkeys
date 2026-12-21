@@ -342,7 +342,7 @@ async fn main() -> Result<(), String> {
             let names: Vec<&str> = receipt
                 .entity_keys_resolved
                 .iter()
-                .map(|(k, _)| *k)
+                .map(|(k, _)| k.as_str())
                 .collect();
             if names.contains(&"entity.issue") && names.contains(&"entity.project") {
                 Ok(())
@@ -376,7 +376,7 @@ async fn main() -> Result<(), String> {
             let names: Vec<&str> = receipt
                 .entity_keys_resolved
                 .iter()
-                .map(|(k, _)| *k)
+                .map(|(k, _)| k.as_str())
                 .collect();
             if names.contains(&"entity.issue") || names.contains(&"entity.project") {
                 Err(format!("invented keys for an unresolvable run: {names:?}"))
@@ -850,6 +850,7 @@ fn env_gateway(run: Option<String>, issue: Option<String>, body: &str) -> Envelo
 fn query(keys: Vec<(EntityKey, String)>) -> KeyedQuery {
     KeyedQuery {
         keys,
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::Current,

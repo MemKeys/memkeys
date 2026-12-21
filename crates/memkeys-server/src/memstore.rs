@@ -42,6 +42,7 @@ impl MemStore {
             entity_run: fact.entity.run.clone(),
             entity_thread: fact.entity.thread.clone(),
             entity_service: fact.entity.service.clone(),
+            entity_labels: sqlx::types::Json(fact.entity.labels.clone()),
             keyed: fact.keyed,
             provenance_principal: fact.provenance_principal.clone(),
         }
@@ -101,6 +102,14 @@ impl FactStore for MemStore {
                     EntityKey::Thread => r.entity_thread.as_deref() == Some(value.as_str()),
                     EntityKey::Service => r.entity_service.as_deref() == Some(value.as_str()),
                 })
+            })
+            // Generic labels (c2): every filter pair must be present with the
+            // same value (the in-memory twin of Postgres `entity_labels @>`).
+            .filter(|r| {
+                query
+                    .labels
+                    .iter()
+                    .all(|(k, v)| r.entity_labels.0.get(k).map(String::as_str) == Some(v.as_str()))
             })
             .filter(|r| query.fact_type.is_none_or(|t| r.fact_type == t.as_str()))
             .filter(|r| {
@@ -238,6 +247,7 @@ mod tests {
                 "t",
                 &KeyedQuery {
                     keys: vec![(EntityKey::Issue, "I-1".into())],
+                    labels: vec![],
                     fact_type: None,
                     as_of: None,
                     valid: Validity::Current,
@@ -248,5 +258,58 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, id);
+    }
+
+    fn labeled_fact(id: uuid::Uuid, pairs: &[(&str, &str)]) -> ProcessedFact {
+        let mut f = fact(id, "I-1");
+        f.entity.labels = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        f
+    }
+
+    #[tokio::test]
+    async fn label_filter_ands_and_satisfies_min() {
+        let store = MemStore::new();
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        store
+            .commit_fact(&labeled_fact(a, &[("wing", "payments"), ("team", "core")]))
+            .await
+            .unwrap();
+        store
+            .commit_fact(&labeled_fact(b, &[("wing", "payments"), ("team", "ui")]))
+            .await
+            .unwrap();
+
+        // Label-only query (no canonical key): both wing=payments facts.
+        let q = |labels: Vec<(String, String)>| KeyedQuery {
+            keys: vec![],
+            labels,
+            fact_type: None,
+            as_of: None,
+            valid: Validity::Current,
+            limit: 10,
+        };
+        let rows = store
+            .fetch_by_keys("t", &q(vec![("wing".into(), "payments".into())]))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2, "wing=payments matches both");
+
+        // ANDed labels narrow to the single matching fact.
+        let rows = store
+            .fetch_by_keys(
+                "t",
+                &q(vec![
+                    ("wing".into(), "payments".into()),
+                    ("team".into(), "core".into()),
+                ]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, a);
     }
 }

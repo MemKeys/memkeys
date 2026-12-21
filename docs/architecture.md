@@ -180,7 +180,8 @@ fact.subject       supersession grain (nullable)
 fact.body          text or serialized structured payload
 fact.confidence
 fact.supersedes    prior fact.id (nullable)
-entity.project | issue | pr | agent | run | thread | service
+entity.project | issue | pr | agent | run | thread | service   (canonical keys)
+entity.labels      {string: string} — generic client-asserted, open-ended keyed map
 provenance.principal, custody, trace_id, source_kind
 keyed              bool — false ⇒ semantic-only
 ```
@@ -194,6 +195,40 @@ naturally from an append-only log.
 
 Temporal reads answer two distinct questions precisely: *what was true then*
 (event time) and *what had we recorded by then* (transaction time).
+
+### Generic labels
+
+The seven canonical entity keys above (`project`, `issue`, `pr`, `agent`,
+`run`, `thread`, `service`) are **hard-coded** — each is its own column and
+partial index, tuned to the software-factory ontology MemKeys was built for.
+`entity.labels{}` is the one **open-ended, client-asserted** keyed dimension
+beside them: a `{string: string}` map that lets any domain scope facts on a key
+the core schema never anticipated — a devrel wing, a product line, a marketing
+campaign — **without a per-domain schema change**.
+
+Labels live in a single `entity_labels jsonb` column under a composite
+`btree_gin` index on `(tenant_id, entity_labels jsonb_path_ops)`, so the tenant
+floor stays index-covered under the containment (`@>`) predicate. Existing rows
+default to `{}`; there is no backfill.
+
+Four rules keep the dimension safe and bounded:
+
+- **Key charset** `^[a-z][a-z0-9_]{0,31}$` — narrow enough to reflect verbatim
+  into a query-param name (`entity.labels.<k>`) and a future traversal node kind
+  (`labels.<k>`). A key that collides with a canonical key name is rejected.
+- **Value** — a non-empty string, ≤256 characters.
+- **Cap** — at most **16 labels per fact**, bounding index fan-out.
+- **Client-asserted, never custody-overwritten.** Unlike `entity.agent` (bound
+  to the verified principal), labels carry no custody weight: the server takes
+  them as given and never rewrites them. The tenant floor still ANDs, so labels
+  widen *what you can scope by*, never *what you can reach across tenants*.
+
+On the read surfaces labels sit beside the canonical keys: Fetch filters with a
+repeatable `?entity.labels.<k>=<v>` (which satisfies the ≥1-key minimum on its
+own), and Search accepts `scope.entity.labels.<k>`. Graph traversal of label
+nodes (node kind `labels.<k>`, composite id `<tenant>|labels.<k>|<v>`) is a
+planned extension — the projection does not yet emit label nodes. See the
+[retrieval contract](/memkeys/retrieval-contract/) for the wire shapes.
 
 ### Physical layout
 
@@ -210,6 +245,8 @@ under `crates/memkeys-server/migrations/`:
 | `0005_digest_poison_quarantine` | *(alters `derivation_runs`)* | Quarantine stamps for scopes whose rollup deterministically fails, so poison does not re-drive forever. |
 | `0006_live_head` | *(alters `facts`)* | `facts.entity_identity` + `facts_live_head_idx` partial index — accelerates the live-head gate in the write path; no write-back to prior rows. |
 | `0007_embedding_model_stamp` | *(alters `fact_vectors`, `digests`)* | Stamps each embedded row with the embedder `model_id` so an embedder change triggers re-embedding instead of silently mixing vector spaces. |
+| `0008_linter_fact_type` | *(alters `facts` CHECK)* | Admits `linter` into the `fact_type` domain so golden-path advisory rules store as ordinary facts over the four ops — no new columns (see the [retrieval contract](/memkeys/retrieval-contract/#golden-path-linters--the-applicable_linters-block)). |
+| `0009_entity_labels` | *(alters `facts`)* | Adds the generic `entity_labels jsonb` keyed dimension (`DEFAULT '{}'`, no backfill) and a composite `btree_gin` index on `(tenant_id, entity_labels jsonb_path_ops)` for tenant-floored containment scans (see [Generic labels](#generic-labels)). |
 
 Later migrations refine the two structural rows of the story: `facts` stays
 append-only (0006 adds a column computed at commit, never rewritten), and the

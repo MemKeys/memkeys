@@ -257,6 +257,7 @@ fn bench_base_fetch(c: &mut Criterion) {
     let store = build_store(&rt);
     let query = KeyedQuery {
         keys: vec![(EntityKey::Project, project_name(0))],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::Current,
