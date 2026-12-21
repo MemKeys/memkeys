@@ -15,6 +15,7 @@
 //! no `local_id` containing the separator can escape its own segment. Callers
 //! treat node ids as opaque; only the server decodes.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -86,11 +87,25 @@ impl EdgeType {
 /// kinds; entity nodes carry the keyed dimension in the kind string
 /// (`entity.project` … `entity.run` — the §10 edge-row schema's `src_kind`
 /// comment), which keeps the `(tenant, kind, local_id)` triple injective even
-/// when two dimensions hold equal values. Only the five §5.4.1 entity
-/// dimensions project graph nodes; `thread`/`service` are keyed dimensions
-/// without a graph entity node (same ruling as the ADR's entity list).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// when two dimensions hold equal values. The five §5.4.1 entity dimensions
+/// project graph nodes; `thread`/`service` are keyed dimensions without a graph
+/// entity node (same ruling as the ADR's entity list).
+///
+/// `Label { key }` (ADR-0005 / ISI-8467) is the open-ended, client-owned label
+/// keyspace (`entity.labels{}`, c2): a dynamic kind segment `labels.<key>` that
+/// cannot be a static variant, so it carries its key and `NodeKind` is `Clone`,
+/// not `Copy`. The key always satisfies the ingest charset
+/// ([`crate::pipeline::label_key_is_valid`]) — lowercase, no `|`/`%`/`.` — so a
+/// label kind is a single injective token that can never collide with a fixed
+/// kind (none begins `labels.`).
+///
+/// Two wire forms, both preserved from the pre-label contract:
+/// * [`NodeKind::as_str`] — the node-id / `edges.src_kind` form, with DOTS
+///   (`entity.project`); embedded in `"{tenant}|{kind}|{local}"`.
+/// * the serde form (`Serialize`/`Deserialize` below) — the API `start.kind`
+///   field, snake_case with UNDERSCORES (`entity_project`; retrieval-contract
+///   §4). `fact`, `a2a_hint`, and `labels.<k>` are identical in both forms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Fact,
     EntityProject,
@@ -99,23 +114,45 @@ pub enum NodeKind {
     EntityAgent,
     EntityRun,
     A2aHint,
+    Label { key: String },
+}
+
+// Custom (de)serialization keeps `start.kind` a FLAT snake_case string for every
+// variant (the derived form would nest `Label { key }` as an object, and the
+// pre-label contract already used `rename_all = "snake_case"`). This is the API
+// form — DISTINCT from `as_str`'s dotted node-id form; see the type doc.
+impl Serialize for NodeKind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.wire_kind().as_ref())
+    }
+}
+impl<'de> Deserialize<'de> for NodeKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        NodeKind::from_wire_kind(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid node kind: {s:?}")))
+    }
 }
 
 impl NodeKind {
-    pub fn as_str(self) -> &'static str {
+    /// Node-id / `edges.src_kind` form (dots for entity dimensions). Fixed kinds
+    /// borrow `&'static`; a label kind allocates `labels.<key>` (write-path only,
+    /// bounded by ≤16 labels/fact).
+    pub fn as_str(&self) -> Cow<'static, str> {
         match self {
-            NodeKind::Fact => "fact",
-            NodeKind::EntityProject => "entity.project",
-            NodeKind::EntityIssue => "entity.issue",
-            NodeKind::EntityPr => "entity.pr",
-            NodeKind::EntityAgent => "entity.agent",
-            NodeKind::EntityRun => "entity.run",
-            NodeKind::A2aHint => "a2a_hint",
+            NodeKind::Fact => Cow::Borrowed("fact"),
+            NodeKind::EntityProject => Cow::Borrowed("entity.project"),
+            NodeKind::EntityIssue => Cow::Borrowed("entity.issue"),
+            NodeKind::EntityPr => Cow::Borrowed("entity.pr"),
+            NodeKind::EntityAgent => Cow::Borrowed("entity.agent"),
+            NodeKind::EntityRun => Cow::Borrowed("entity.run"),
+            NodeKind::A2aHint => Cow::Borrowed("a2a_hint"),
+            NodeKind::Label { key } => Cow::Owned(format!("labels.{key}")),
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [
+        if let Some(fixed) = [
             NodeKind::Fact,
             NodeKind::EntityProject,
             NodeKind::EntityIssue,
@@ -125,7 +162,39 @@ impl NodeKind {
             NodeKind::A2aHint,
         ]
         .into_iter()
-        .find(|k| k.as_str() == s)
+        .find(|k| k.as_str().as_ref() == s)
+        {
+            return Some(fixed);
+        }
+        parse_label_kind(s)
+    }
+
+    /// API `start.kind` form (snake_case, underscores; retrieval-contract §4).
+    fn wire_kind(&self) -> Cow<'static, str> {
+        match self {
+            NodeKind::Fact => Cow::Borrowed("fact"),
+            NodeKind::EntityProject => Cow::Borrowed("entity_project"),
+            NodeKind::EntityIssue => Cow::Borrowed("entity_issue"),
+            NodeKind::EntityPr => Cow::Borrowed("entity_pr"),
+            NodeKind::EntityAgent => Cow::Borrowed("entity_agent"),
+            NodeKind::EntityRun => Cow::Borrowed("entity_run"),
+            NodeKind::A2aHint => Cow::Borrowed("a2a_hint"),
+            NodeKind::Label { key } => Cow::Owned(format!("labels.{key}")),
+        }
+    }
+
+    fn from_wire_kind(s: &str) -> Option<Self> {
+        let fixed = match s {
+            "fact" => Some(NodeKind::Fact),
+            "entity_project" => Some(NodeKind::EntityProject),
+            "entity_issue" => Some(NodeKind::EntityIssue),
+            "entity_pr" => Some(NodeKind::EntityPr),
+            "entity_agent" => Some(NodeKind::EntityAgent),
+            "entity_run" => Some(NodeKind::EntityRun),
+            "a2a_hint" => Some(NodeKind::A2aHint),
+            _ => None,
+        };
+        fixed.or_else(|| parse_label_kind(s))
     }
 
     /// The graph-projecting keyed dimensions (§5.4.1 entity nodes).
@@ -140,6 +209,18 @@ impl NodeKind {
             EntityKey::Thread | EntityKey::Service => None,
         }
     }
+}
+
+/// Parse a `labels.<key>` kind segment into [`NodeKind::Label`] (ADR-0005).
+/// Shared by both wire forms (`parse` and `from_wire_kind`), since the label
+/// token is identical in each. The key must satisfy the SAME charset the ingest
+/// validator enforces — no fixed kind starts with `labels.`, so this is
+/// unambiguous and keeps both parsers injective.
+fn parse_label_kind(s: &str) -> Option<NodeKind> {
+    let key = s.strip_prefix("labels.")?;
+    crate::pipeline::label_key_is_valid(key).then(|| NodeKind::Label {
+        key: key.to_string(),
+    })
 }
 
 /// Percent-encode one node-id segment for `|` and `%` (ADR-GRAPH rev 4: the
@@ -190,7 +271,7 @@ pub fn node_id(tenant: &str, kind: NodeKind, local_id: &str) -> String {
     format!(
         "{}|{}|{}",
         encode_segment(tenant),
-        encode_segment(kind.as_str()),
+        encode_segment(kind.as_str().as_ref()),
         encode_segment(local_id)
     )
 }
@@ -229,6 +310,19 @@ pub fn fact_node_id(tenant: &str, fact_id: Uuid) -> String {
 /// The entity node id for a keyed dimension value.
 pub fn entity_node_id(tenant: &str, kind: NodeKind, key_value: &str) -> String {
     node_id(tenant, kind, key_value)
+}
+
+/// The label node id for a client-asserted `(key, value)` pair (ADR-0005): kind
+/// segment `labels.<key>`, local segment `<value>` — the graph counterpart of
+/// the `entity.labels{}` filter dimension.
+pub fn label_node_id(tenant: &str, key: &str, value: &str) -> String {
+    node_id(
+        tenant,
+        NodeKind::Label {
+            key: key.to_string(),
+        },
+        value,
+    )
 }
 
 /// The a2a counterpart hint node local id (ADR-GRAPH rev 4, deterministic):
@@ -756,14 +850,34 @@ pub(crate) fn derive_edges(fact: &ProcessedFact) -> Vec<EdgeRow> {
             out.push(EdgeRow {
                 tenant: tenant.clone(),
                 project: fact.entity.project.clone(),
+                src_id: entity_node_id(tenant, kind.clone(), v),
                 src_kind: kind,
-                src_id: entity_node_id(tenant, kind, v),
                 dst_kind: NodeKind::Fact,
                 dst_id: fnode.clone(),
                 edge_type: EdgeType::EntityFact,
                 event_time: fact.event_time,
             });
         }
+    }
+
+    // One entity_fact edge per generic label pair (ADR-0005 / ISI-8467): the
+    // label node `{tenant}|labels.<k>|<v>` → the fact, exactly like a fixed
+    // entity dimension (labels anchor ONLY entity_fact — never produced_by or
+    // supersedes). `entity.labels` is a BTreeMap, so iteration is deterministic
+    // and a Rebuild reproduces byte-identical edges (H3 replay-stability). No
+    // migration and no new edge_type: `edges.src_kind` is free TEXT and
+    // `entity_fact` is already in the CHECK domain.
+    for (k, v) in &fact.entity.labels {
+        out.push(EdgeRow {
+            tenant: tenant.clone(),
+            project: fact.entity.project.clone(),
+            src_kind: NodeKind::Label { key: k.clone() },
+            src_id: label_node_id(tenant, k, v),
+            dst_kind: NodeKind::Fact,
+            dst_id: fnode.clone(),
+            edge_type: EdgeType::EntityFact,
+            event_time: fact.event_time,
+        });
     }
 
     out.push(EdgeRow {
@@ -907,6 +1021,107 @@ mod tests {
     }
 
     #[test]
+    fn label_node_id_round_trips_and_is_injective() {
+        // as_str (node-id) form uses `labels.<k>`; parse recovers key + value.
+        let id = label_node_id("acme", "env", "prod");
+        assert_eq!(
+            id,
+            node_id("acme", NodeKind::Label { key: "env".into() }, "prod")
+        );
+        assert_eq!(
+            parse_node_id(&id),
+            Some((
+                "acme".to_string(),
+                NodeKind::Label { key: "env".into() },
+                "prod".to_string()
+            ))
+        );
+        // A label kind can never alias a fixed kind or a different key/value.
+        assert_ne!(
+            label_node_id("acme", "env", "prod"),
+            entity_node_id("acme", NodeKind::EntityProject, "prod")
+        );
+        assert_ne!(
+            label_node_id("acme", "env", "prod"),
+            label_node_id("acme", "tier", "prod")
+        );
+        assert_ne!(
+            label_node_id("acme", "env", "prod"),
+            label_node_id("acme", "env", "dev")
+        );
+        // A value carrying the separator stays inside its segment.
+        let weird = label_node_id("acme", "env", "a|b");
+        assert_eq!(parse_node_id(&weird).unwrap().2, "a|b");
+        // A malformed label key fails parse closed (never a leak).
+        assert!(NodeKind::parse("labels.Env").is_none()); // uppercase
+        assert!(NodeKind::parse("labels.").is_none()); // empty key
+        assert!(NodeKind::parse("labels.a.b").is_none()); // dot in key
+    }
+
+    #[test]
+    fn node_kind_wire_form_is_snake_case_distinct_from_node_id_form() {
+        // The API `start.kind` field is snake_case (underscores); the node-id
+        // form is dotted. Both are preserved; labels are identical in both.
+        for (kind, wire, dotted) in [
+            (
+                NodeKind::EntityProject,
+                "\"entity_project\"",
+                "entity.project",
+            ),
+            (NodeKind::A2aHint, "\"a2a_hint\"", "a2a_hint"),
+            (
+                NodeKind::Label { key: "team".into() },
+                "\"labels.team\"",
+                "labels.team",
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), wire);
+            assert_eq!(kind.as_str().as_ref(), dotted);
+            let back: NodeKind = serde_json::from_str(wire).unwrap();
+            assert_eq!(back, kind);
+        }
+        // Fail-closed deserialize: the dotted node-id form is NOT the wire form,
+        // and a malformed label key is rejected (an Err, never a panic/leak).
+        assert!(serde_json::from_str::<NodeKind>("\"entity.project\"").is_err());
+        assert!(serde_json::from_str::<NodeKind>("\"labels.Bad\"").is_err());
+    }
+
+    #[test]
+    fn derive_edges_one_entity_fact_per_label() {
+        let mut f = fact_fixture();
+        f.entity.project = Some("proj".into());
+        f.entity.labels = std::collections::BTreeMap::from([
+            ("env".to_string(), "prod".to_string()),
+            ("tier".to_string(), "gold".to_string()),
+        ]);
+        let e = derive_edges(&f);
+        let label_edges: Vec<&EdgeRow> = e
+            .iter()
+            .filter(|r| {
+                r.edge_type == EdgeType::EntityFact && matches!(r.src_kind, NodeKind::Label { .. })
+            })
+            .collect();
+        assert_eq!(label_edges.len(), 2);
+        // Each label node → the fact, carrying the project facet (MED-10).
+        for le in &label_edges {
+            assert_eq!(le.dst_kind, NodeKind::Fact);
+            assert_eq!(le.dst_id, fact_node_id("t1", f.id));
+            assert_eq!(le.project.as_deref(), Some("proj"));
+        }
+        assert!(label_edges
+            .iter()
+            .any(|le| le.src_id == label_node_id("t1", "env", "prod")));
+        assert!(label_edges
+            .iter()
+            .any(|le| le.src_id == label_node_id("t1", "tier", "gold")));
+        // A fact with NO labels derives no label edge.
+        let g = fact_fixture();
+        assert!(derive_edges(&g)
+            .iter()
+            .all(|r| !matches!(r.src_kind, NodeKind::Label { .. })));
+    }
+
+    #[test]
     fn node_id_round_trips() {
         for (tenant, kind, local) in [
             (
@@ -917,7 +1132,7 @@ mod tests {
             ("acme", NodeKind::EntityProject, "memkeys"),
             ("a|b%c", NodeKind::EntityAgent, "ag|ent%1"),
         ] {
-            let id = node_id(tenant, kind, local);
+            let id = node_id(tenant, kind.clone(), local);
             assert_eq!(
                 parse_node_id(&id),
                 Some((tenant.to_string(), kind, local.to_string()))

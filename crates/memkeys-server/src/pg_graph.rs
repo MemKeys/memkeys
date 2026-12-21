@@ -699,9 +699,17 @@ async fn upsert_edges_tx(
     }
     let tenants: Vec<&str> = edges.iter().map(|e| e.tenant.as_str()).collect();
     let projects: Vec<Option<&str>> = edges.iter().map(|e| e.project.as_deref()).collect();
-    let src_kinds: Vec<&str> = edges.iter().map(|e| e.src_kind.as_str()).collect();
+    // NodeKind::as_str now yields a Cow (a label kind allocates `labels.<k>`);
+    // own the strings for the text[] bind.
+    let src_kinds: Vec<String> = edges
+        .iter()
+        .map(|e| e.src_kind.as_str().into_owned())
+        .collect();
     let src_ids: Vec<&str> = edges.iter().map(|e| e.src_id.as_str()).collect();
-    let dst_kinds: Vec<&str> = edges.iter().map(|e| e.dst_kind.as_str()).collect();
+    let dst_kinds: Vec<String> = edges
+        .iter()
+        .map(|e| e.dst_kind.as_str().into_owned())
+        .collect();
     let dst_ids: Vec<&str> = edges.iter().map(|e| e.dst_id.as_str()).collect();
     let types: Vec<&str> = edges.iter().map(|e| e.edge_type.as_str()).collect();
     let times: Vec<DateTime<Utc>> = edges.iter().map(|e| e.event_time).collect();

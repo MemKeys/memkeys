@@ -1,6 +1,6 @@
 # ADR-0005: Graph projection & traversal of generic label nodes
 
-- **Status:** Proposed (implementation blocked on ISI-8462 / S1 `entity.labels{}` landing on `main`)
+- **Status:** Accepted — implemented in ISI-8467 (this PR), after ISI-8462 / S1 `entity.labels{}` landed on `main` (PR #97)
 - **Date:** 2026-12-20
 - **Owner:** Architect (Winston)
 - **Workstream:** Generic labels (c2) — Paperclip issue ISI-8467 (traversal follow-up of ISI-8462 / plan ISI-8460)
@@ -97,12 +97,25 @@ pub enum NodeKind {
 `NodeKind` currently serializes via `#[serde(rename_all = "snake_case")]`, which
 would render `Label { key }` as a nested `{"label":{"key":…}}` — breaking the
 flat-string wire contract the four-op surface uses for `start.kind`. Replace the
-derive with `#[serde(into = "String", try_from = "String")]` backed by
-`as_str()` / `parse()`. Fixed kinds keep their exact current wire strings
-(`entity.project`, `a2a_hint`, …); a label start node is addressed as
-`start.kind = "labels.<k>"`, `start.id = "{tenant}|labels.<k>|<v>"`. A malformed
-kind string is a deserialize error → surfaced as the usual `not_found`, never a
-leak.
+derive with a hand-written `Serialize`/`Deserialize` over a flat string.
+
+**Two wire forms, both preserved (verified against the existing code & contract):**
+the pre-label `NodeKind` already had *two* distinct string mappings, and both are
+kept exactly:
+
+- **`as_str()` — the node-id / `edges.src_kind` form**, dotted for entity
+  dimensions (`entity.project`). This is embedded in `"{tenant}|{kind}|{local}"`
+  and stored in the `edges` table.
+- **the serde form — the API `start.kind` field**, snake_case with underscores
+  (`entity_project`), from the old `rename_all = "snake_case"` derive
+  (retrieval-contract §4 documents this explicitly).
+
+So the custom serde is backed by a dedicated snake_case `wire_kind()` /
+`from_wire_kind()`, **not** by `as_str()` (which is dotted) — conflating them
+would silently rewrite the `start.kind` contract from `entity_project` to
+`entity.project`. `fact`, `a2a_hint`, and the new `labels.<k>` are identical in
+both forms. A malformed kind string is a deserialize error → surfaced as the
+usual `not_found`, never a leak.
 
 ### 3. Node-id encoding is unchanged; injectivity preserved
 
@@ -199,11 +212,22 @@ as an `entity_fact` source, bounded like any other node.
   fact); a new type would need a migration (the `edge_type` `CHECK`) and split
   every `entity_fact` consumer for no semantic gain.
 
-## Implementation gate
+## Implementation status
 
-Implementation is **blocked on ISI-8462 (S1) merging to `main`**: `derive_edges`
-reads `fact.entity.labels`, which does not exist on `main` until S1 lands. This
-ADR is the reviewed-ahead decision; once S1 merges, the implementation is the
-mechanical diff described in §1–§6 plus unit tests (label-node round-trip,
-injectivity vs. fixed kinds, one-`entity_fact`-edge-per-pair in `derive_edges`,
-a label-start traverse integration test) and the doc promotion of §6.
+ISI-8462 (S1) landed on `main` (PR #97), so `fact.entity.labels` is available and
+this ADR's §1–§6 are **implemented in this PR**:
+
+- `graph.rs` — `NodeKind::Label { key }` (now `Clone`, not `Copy`), hand-written
+  `Serialize`/`Deserialize` over the snake_case `wire_kind`, `as_str`→`Cow`,
+  `parse`/`parse_label_kind`, and `label_node_id`.
+- `derive_edges` — one `entity_fact` edge per `entity.labels` pair.
+- `pg_graph.rs` — `src_kind`/`dst_kind` bind owns the `Cow` strings; `require_node`
+  and the BFS engine are unchanged (kind-agnostic, as predicted).
+- `pipeline.rs` — `label_key_is_valid` exposed `pub(crate)` and reused (one
+  charset source of truth, no drift).
+- Tests — unit: label node-id round-trip + injectivity, the two-wire-form
+  distinction, one-edge-per-label in `derive_edges`; integration (DB-gated):
+  `traverse_from_a_label_node_reaches_the_fact` incl. the `not_found`-not-leak
+  and cross-tenant fail-closed cases.
+- Docs — `architecture.md` §Generic-labels and `retrieval-contract.md` §4
+  promoted from "planned extension" to the implemented contract.
