@@ -134,6 +134,7 @@ async fn main() {
             let issue = format!("bench-issue-{}", (i as u32) % cfg.key_cardinality);
             let query = KeyedQuery {
                 keys: vec![(EntityKey::Issue, issue)],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Validity::Current,

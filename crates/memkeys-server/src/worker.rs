@@ -277,6 +277,9 @@ impl From<FactRow> for ProcessedFact {
                 thread: r.entity_thread,
                 service: r.entity_service,
                 counterpart_agent: r.counterpart_agent,
+                // Labels are not used in edge derivation / vector filtering; the
+                // row this reconstructs from does not carry them (c2).
+                labels: Default::default(),
             },
             keyed: true,
             provenance_principal: r.provenance_principal,
@@ -499,6 +502,8 @@ impl VectorProjectionWorker {
                     thread: row.entity_thread.clone(),
                     service: row.entity_service.clone(),
                     counterpart_agent: row.counterpart_agent.clone(),
+                    // Not used for vector-scope filtering (c2).
+                    labels: Default::default(),
                 },
                 ingested_at: row.ingested_at,
                 // M7: stamp the active embedder build so the reconciler can

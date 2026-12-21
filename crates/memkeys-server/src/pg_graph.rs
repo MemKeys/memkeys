@@ -667,6 +667,9 @@ impl From<GraphFactRow> for ProcessedFact {
                 thread: r.entity_thread,
                 service: r.entity_service,
                 counterpart_agent: r.counterpart_agent,
+                // Labels do not derive graph edges (c2); label-node projection
+                // is a scoped follow-up (see the entity-labels design note).
+                labels: Default::default(),
             },
             keyed: true,
             provenance_principal: r.provenance_principal,

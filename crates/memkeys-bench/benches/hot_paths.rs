@@ -154,6 +154,7 @@ fn bench_keyed_lookup(c: &mut Criterion) {
         // sorts newest-first, truncates to limit, collapses supersessions.
         let query = KeyedQuery {
             keys: vec![(EntityKey::Issue, "bench-issue-0".into())],
+            labels: vec![],
             fact_type: None,
             as_of: None,
             valid: Validity::Current,

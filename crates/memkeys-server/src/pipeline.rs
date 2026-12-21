@@ -104,6 +104,80 @@ fn hint(v: Option<String>, name: &str, rejected: &mut Vec<String>) -> Option<Str
     }
 }
 
+/// Generic-label (c2) shape rules. Labels are a client-owned keyspace, so the
+/// server pins a conservative shape to keep them index-friendly and unambiguous
+/// against the canonical keys — but never rewrites a value.
+const MAX_LABELS_PER_FACT: usize = 16;
+const MAX_LABEL_KEY_LEN: usize = 32;
+const MAX_LABEL_VALUE_LEN: usize = 256;
+
+/// Canonical entity-key short names a label key may NOT collide with: a label
+/// named `project` (etc.) would be ambiguous against the first-class key of the
+/// same name in `entity_keys_resolved` and in a `labels.<k>` filter. Kept in
+/// sync with [`EntityHints`]'s fixed fields.
+const RESERVED_LABEL_KEYS: &[&str] = &[
+    "project",
+    "issue",
+    "pr",
+    "agent",
+    "run",
+    "thread",
+    "service",
+    "counterpart_agent",
+];
+
+/// A label key must match `^[a-z][a-z0-9_]{0,31}$` — lowercase ASCII, leading
+/// letter, `_`/digit tail, ≤32 chars. Hand-rolled to avoid a regex dependency
+/// (the rule is a fixed charset).
+fn label_key_is_valid(k: &str) -> bool {
+    let bytes = k.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_LABEL_KEY_LEN {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+/// Validate the client-asserted `entity.labels{}` map (c2). A violation is a
+/// HARD reject (not a rejected hint): a label the client believes it asserted
+/// but that never persisted would silently make the fact unfindable by that
+/// label. Values are accepted verbatim (never server-overwritten) once they
+/// pass the shape gate. Returns the stored label map on success.
+fn validate_labels(
+    labels: &std::collections::BTreeMap<String, String>,
+) -> Result<std::collections::BTreeMap<String, String>, IngestError> {
+    if labels.len() > MAX_LABELS_PER_FACT {
+        return Err(reject(format!(
+            "entity.labels has {} entries; at most {MAX_LABELS_PER_FACT} are allowed",
+            labels.len()
+        )));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (k, v) in labels {
+        if !label_key_is_valid(k) {
+            return Err(reject(format!(
+                "entity.labels key {k:?} must match ^[a-z][a-z0-9_]{{0,31}}$"
+            )));
+        }
+        if RESERVED_LABEL_KEYS.contains(&k.as_str()) {
+            return Err(reject(format!(
+                "entity.labels key {k:?} collides with a canonical entity key"
+            )));
+        }
+        if v.is_empty() || v.len() > MAX_LABEL_VALUE_LEN {
+            return Err(reject(format!(
+                "entity.labels value for {k:?} must be non-empty and \u{2264}{MAX_LABEL_VALUE_LEN} chars"
+            )));
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(out)
+}
+
 /// Stage 1 — normalize. Pure: no I/O, no clock reads (`now` is injected so the
 /// transaction axis is testable).
 ///
@@ -280,6 +354,11 @@ pub async fn key_stage(
         &mut rejected,
     );
 
+    // Generic labels (c2): client-owned, validated for shape, stored verbatim.
+    // A malformed label is a hard reject (see `validate_labels`), so this runs
+    // before the anchor check — a bad label fails fast regardless of anchor.
+    k.labels = validate_labels(&env.entity.labels)?;
+
     // 3. Enrich from the anchor (§4 rule 2, corroborated — never guessed).
     match kind {
         SourceKind::GatewayFlush | SourceKind::RunSettle => {
@@ -337,7 +416,11 @@ pub async fn key_stage(
         }));
     }
 
-    fact.keyed = k.any_anchor_key();
+    // A label is a first-class filter dimension (op-1 fetch / op-4 scope), so a
+    // fact carrying a label is keyed even if it has no anchor key — otherwise a
+    // label-only fact would be excluded from the keyed read (`WHERE f.keyed`)
+    // and be unfindable by the very label the client asserted.
+    fact.keyed = k.any_anchor_key() || !k.labels.is_empty();
     fact.entity = k;
     fact.rejected_hints = rejected;
     Ok(())
@@ -459,6 +542,131 @@ mod tests {
         assert_eq!(f.entity.agent.as_deref(), Some("agent-a"));
         assert!(f.rejected_hints.iter().any(|h| h == "entity.agent"));
         assert!(f.keyed);
+    }
+
+    // ---- Generic labels (c2) ------------------------------------------------
+
+    fn labels(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn validate_labels_accepts_well_formed() {
+        let out = validate_labels(&labels(&[("wing", "payments"), ("tier_2", "x")])).unwrap();
+        assert_eq!(out.get("wing").map(String::as_str), Some("payments"));
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn validate_labels_rejects_bad_key_charset() {
+        for bad in ["Wing", "1tier", "wing-x", "wing.x", "", "wingé"] {
+            assert!(
+                validate_labels(&labels(&[(bad, "v")])).is_err(),
+                "key {bad:?} should be rejected"
+            );
+        }
+        // 33 chars (1 + 32 tail) exceeds the 32 ceiling.
+        let too_long = format!("a{}", "b".repeat(32));
+        assert!(validate_labels(&labels(&[(too_long.as_str(), "v")])).is_err());
+    }
+
+    #[test]
+    fn validate_labels_rejects_reserved_keys() {
+        for reserved in [
+            "project", "issue", "pr", "agent", "run", "thread", "service",
+        ] {
+            assert!(
+                validate_labels(&labels(&[(reserved, "v")])).is_err(),
+                "reserved key {reserved:?} should collide"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_labels_rejects_bad_values() {
+        assert!(
+            validate_labels(&labels(&[("wing", "")])).is_err(),
+            "empty value"
+        );
+        let long = "x".repeat(257);
+        assert!(
+            validate_labels(&labels(&[("wing", long.as_str())])).is_err(),
+            "value > 256 chars"
+        );
+        // Exactly 256 is allowed.
+        let ok = "x".repeat(256);
+        assert!(validate_labels(&labels(&[("wing", ok.as_str())])).is_ok());
+    }
+
+    #[test]
+    fn validate_labels_rejects_over_cap() {
+        let many: std::collections::BTreeMap<String, String> = (0..17)
+            .map(|i| (format!("k{i}"), "v".to_string()))
+            .collect();
+        assert!(
+            validate_labels(&many).is_err(),
+            "17 labels exceeds the 16 cap"
+        );
+        let at_cap: std::collections::BTreeMap<String, String> = (0..16)
+            .map(|i| (format!("k{i}"), "v".to_string()))
+            .collect();
+        assert!(validate_labels(&at_cap).is_ok(), "16 labels is at the cap");
+    }
+
+    #[tokio::test]
+    async fn key_stage_stores_and_echoes_labels() {
+        let c = caller();
+        let raw = serde_json::json!({
+            "source": { "kind": "gateway_flush", "emitted_at": "2026-10-17T10:00:00Z" },
+            "entity": { "run": "r1", "labels": { "wing": "payments", "team": "core" } },
+            "fact": { "body": "b" }
+        });
+        let e: Envelope = serde_json::from_value(raw).unwrap();
+        let mut f = normalize(&e, &c, Utc::now()).unwrap();
+        key_stage(&e, &c, &mut f, &NoopResolver).await.unwrap();
+        assert_eq!(
+            f.entity.labels.get("wing").map(String::as_str),
+            Some("payments")
+        );
+        // Flattened echo includes both canonical keys and labels.<k>.
+        let echo = f.entity.resolved_all();
+        assert!(echo.contains(&("labels.wing".to_string(), "payments".to_string())));
+        assert!(echo.contains(&("labels.team".to_string(), "core".to_string())));
+    }
+
+    #[tokio::test]
+    async fn key_stage_label_only_fact_is_keyed() {
+        // telemetry_learning tolerates no anchor; a lone label still makes the
+        // fact keyed so it is reachable by its label.
+        let c = caller();
+        let raw = serde_json::json!({
+            "source": { "kind": "telemetry_learning", "emitted_at": "2026-10-17T10:00:00Z" },
+            "entity": { "labels": { "wing": "payments" } },
+            "fact": { "body": "b" }
+        });
+        let e: Envelope = serde_json::from_value(raw).unwrap();
+        let mut f = normalize(&e, &c, Utc::now()).unwrap();
+        key_stage(&e, &c, &mut f, &NoopResolver).await.unwrap();
+        assert!(f.keyed, "a label-only fact must be keyed");
+    }
+
+    #[tokio::test]
+    async fn key_stage_rejects_malformed_label() {
+        let c = caller();
+        let raw = serde_json::json!({
+            "source": { "kind": "gateway_flush", "emitted_at": "2026-10-17T10:00:00Z" },
+            "entity": { "run": "r1", "labels": { "Bad-Key": "v" } },
+            "fact": { "body": "b" }
+        });
+        let e: Envelope = serde_json::from_value(raw).unwrap();
+        let mut f = normalize(&e, &c, Utc::now()).unwrap();
+        assert!(matches!(
+            key_stage(&e, &c, &mut f, &NoopResolver).await,
+            Err(IngestError::Rejected { .. })
+        ));
     }
 
     #[tokio::test]

@@ -115,6 +115,7 @@ async fn roundtrip_flush_key_hydrate_by_issue() {
             &tenant,
             &KeyedQuery {
                 keys: vec![(EntityKey::Issue, "ISI-6075".into())],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Validity::Current,
@@ -182,6 +183,7 @@ async fn enrichment_from_stub_run_registry_keys_the_fact() {
                     (EntityKey::Issue, "ISI-6075".into()),
                     (EntityKey::Pr, "42".into()),
                 ],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Validity::Current,
@@ -256,6 +258,7 @@ async fn supersession_collapses_at_read_time() {
 
     let q = |valid: Validity| KeyedQuery {
         keys: vec![(EntityKey::Issue, "I1".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid,
@@ -345,6 +348,7 @@ async fn as_of_replay_on_both_temporal_axes() {
     let after: DateTime<Utc> = chrono::Utc::now() + chrono::Duration::seconds(1);
     let q = |as_of: Option<DateTime<Utc>>| KeyedQuery {
         keys: vec![(EntityKey::Issue, "I1".into())],
+        labels: vec![],
         fact_type: None,
         as_of,
         valid: Validity::Current,
@@ -400,6 +404,7 @@ async fn unkeyed_facts_never_pollute_keyed_results() {
             &tenant,
             &KeyedQuery {
                 keys: vec![],
+                labels: vec![],
                 fact_type: None,
                 as_of: None,
                 valid: Validity::Current,
@@ -427,6 +432,7 @@ async fn tenant_floor_isolates_reads() {
 
     let q = KeyedQuery {
         keys: vec![(EntityKey::Issue, "SHARED".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::Current,
@@ -497,6 +503,7 @@ async fn plain_write_to_occupied_head_auto_supersedes() {
 
     let q = |valid: Validity| KeyedQuery {
         keys: vec![(EntityKey::Issue, "I1".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid,
@@ -544,6 +551,7 @@ async fn cross_thread_writes_on_one_issue_collapse_to_one_head() {
 
     let q = |valid: Validity| KeyedQuery {
         keys: vec![(EntityKey::Issue, "I1".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid,
@@ -628,6 +636,7 @@ async fn subjectless_facts_skip_the_gate_and_coexist() {
 
     let q = KeyedQuery {
         keys: vec![(EntityKey::Issue, "I1".into())],
+        labels: vec![],
         fact_type: None,
         as_of: None,
         valid: Validity::Current,
@@ -637,5 +646,177 @@ async fn subjectless_facts_skip_the_gate_and_coexist() {
         svc.fetch_by_keys(&tenant, &q).await.expect("current").len(),
         2,
         "both observations stay live (gate skipped)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Generic labels (c2) — entity.labels{} as a queryable filter dimension.
+// ---------------------------------------------------------------------------
+
+/// A gateway_flush envelope carrying `entity.labels{}`.
+fn gw_flush_labeled(body: &str, entity: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "source": { "kind": "gateway_flush", "emitted_at": "2026-10-17T10:00:00Z" },
+        "entity": entity,
+        "fact": { "body": body }
+    })
+}
+
+#[tokio::test]
+async fn labels_roundtrip_fetch_ands_with_keys_and_honors_tenant_floor() {
+    let Some(_url) = db_url() else { return };
+    let (svc, t1) = service(Arc::new(NoopResolver)).await;
+    let c1 = CallerContext {
+        tenant_id: t1.clone(),
+        principal: "agent-a".into(),
+        trace_id: None,
+    };
+    // A SECOND tenant on the same store, same labels — the tenant floor must
+    // keep it out of t1's label results.
+    let (c2, t2) = caller();
+
+    let env1 = envelope(gw_flush_labeled(
+        "wing payments fact",
+        serde_json::json!({
+            "run": "r1", "issue": "ISI-1",
+            "labels": { "wing": "payments", "team": "core" }
+        }),
+    ));
+    let receipt = ingest(&svc, &c1, &env1).await;
+    assert!(receipt.keyed);
+    // The resolved echo flattens labels as labels.<k>.
+    assert!(receipt
+        .entity_keys_resolved
+        .iter()
+        .any(|(k, v)| k == "labels.wing" && v == "payments"));
+
+    // Same labels under tenant t2.
+    let env2 = envelope(gw_flush_labeled(
+        "other tenant, same labels",
+        serde_json::json!({ "run": "r9", "labels": { "wing": "payments" } }),
+    ));
+    ingest(&svc, &c2, &env2).await;
+
+    // Label filter ANDed with a canonical key, under t1's floor.
+    let q = KeyedQuery {
+        keys: vec![(EntityKey::Issue, "ISI-1".into())],
+        labels: vec![("wing".into(), "payments".into())],
+        fact_type: None,
+        as_of: None,
+        valid: Validity::Current,
+        limit: KeyedQuery::DEFAULT_LIMIT,
+    };
+    let rows = svc.fetch_by_keys(&t1, &q).await.expect("fetch");
+    assert_eq!(
+        rows.len(),
+        1,
+        "issue + wing label match exactly one t1 fact"
+    );
+    assert_eq!(
+        rows[0].entity_labels.0.get("wing").map(String::as_str),
+        Some("payments")
+    );
+
+    // ANDed labels that cannot both match → empty.
+    let q_none = KeyedQuery {
+        keys: vec![],
+        labels: vec![
+            ("wing".into(), "payments".into()),
+            ("team".into(), "ui".into()),
+        ],
+        fact_type: None,
+        as_of: None,
+        valid: Validity::Current,
+        limit: KeyedQuery::DEFAULT_LIMIT,
+    };
+    assert!(svc
+        .fetch_by_keys(&t1, &q_none)
+        .await
+        .expect("fetch")
+        .is_empty());
+
+    // Label-only query (satisfies the >=1-key minimum) stays within t1's floor:
+    // t2's identical wing=payments fact must NOT appear.
+    let q_label_only = KeyedQuery {
+        keys: vec![],
+        labels: vec![("wing".into(), "payments".into())],
+        fact_type: None,
+        as_of: None,
+        valid: Validity::Current,
+        limit: KeyedQuery::DEFAULT_LIMIT,
+    };
+    let rows = svc.fetch_by_keys(&t1, &q_label_only).await.expect("fetch");
+    assert_eq!(rows.len(), 1, "tenant floor excludes t2's same-label fact");
+    let _ = &t2;
+}
+
+#[tokio::test]
+async fn labels_malformed_is_rejected_at_ingest() {
+    let Some(_url) = db_url() else { return };
+    let (svc, tenant) = service(Arc::new(NoopResolver)).await;
+    let c = CallerContext {
+        tenant_id: tenant,
+        principal: "agent-a".into(),
+        trace_id: None,
+    };
+    // Key collides with a canonical entity key → hard reject.
+    let env = envelope(gw_flush_labeled(
+        "b",
+        serde_json::json!({ "run": "r1", "labels": { "project": "x" } }),
+    ));
+    let err = svc.ingest(&env, &c, Utc::now()).await.unwrap_err();
+    assert!(
+        matches!(err, memkeys_server::error::IngestError::Rejected { .. }),
+        "reserved label key must be rejected, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn labels_containment_can_use_gin_index_under_tenant_floor() {
+    // EXPLAIN proof that the composite GIN index (migration 0009) serves the
+    // `tenant_id = $1 AND entity_labels @> '{...}'` predicate. On a tiny test
+    // table the planner may prefer a seq scan purely on cost; disabling seqscan
+    // for the probe shows the index is both *present* and *applicable* to the
+    // containment filter under the tenant floor (the selectivity path S3 relies
+    // on at scale).
+    let Some(url) = db_url() else { return };
+    let store = PgStore::connect(&url).await.expect("connect + migrate");
+    let (_c, tenant) = caller();
+
+    let plan: String = sqlx::query_scalar::<_, String>(
+        "EXPLAIN (FORMAT TEXT) \
+         SELECT id FROM facts \
+         WHERE tenant_id = $1 AND entity_labels @> '{\"wing\":\"payments\"}'::jsonb",
+    )
+    .bind(&tenant)
+    .fetch_all(store.pool())
+    .await
+    .expect("explain")
+    .join("\n");
+
+    // With seqscan allowed the planner MIGHT pick it on an empty table, so this
+    // assertion is the weaker "the index exists and covers the predicate": run
+    // the EXPLAIN with seqscan off in a transaction and require the GIN index.
+    let mut tx = store.pool().begin().await.expect("tx");
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .expect("set");
+    let forced: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN (FORMAT TEXT) \
+         SELECT id FROM facts \
+         WHERE tenant_id = $1 AND entity_labels @> '{\"wing\":\"payments\"}'::jsonb",
+    )
+    .bind(&tenant)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("explain forced");
+    tx.rollback().await.ok();
+    let forced = forced.join("\n");
+
+    assert!(
+        forced.contains("facts_tenant_labels_gin"),
+        "the composite GIN index must be able to serve the label-containment \
+         predicate under the tenant floor; plan was:\n{forced}\n(cost-based plan:\n{plan})"
     );
 }

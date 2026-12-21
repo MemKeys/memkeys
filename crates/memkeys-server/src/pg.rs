@@ -265,9 +265,9 @@ INSERT INTO facts (\
   entity_project, entity_issue, entity_pr, entity_agent, entity_run, \
   entity_thread, entity_service, counterpart_agent, \
   keyed, provenance_principal, provenance_source_kind, provenance_trace_id, \
-  rejected_hints, attachments, entity_identity) \
+  rejected_hints, attachments, entity_identity, entity_labels) \
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-  $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) \
+  $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26) \
 ON CONFLICT (id) DO NOTHING \
 RETURNING id";
 
@@ -462,6 +462,7 @@ impl FactStore for PgStore {
             .bind(serde_json::json!(&fact.rejected_hints))
             .bind(&fact.attachments)
             .bind(eid.as_deref())
+            .bind(serde_json::json!(&fact.entity.labels))
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -556,6 +557,20 @@ impl FactStore for PgStore {
             binds.push(Bind::Text(value.clone()));
             next += 1;
         }
+        // Generic labels (c2): one `@>` containment against a merged jsonb object
+        // of every label pair. ANDed equality by construction (containment of a
+        // multi-key object), served by the composite `facts_tenant_labels_gin`
+        // index (migration 0009) under the tenant floor already pinned above.
+        if !query.labels.is_empty() {
+            let obj: serde_json::Map<String, serde_json::Value> = query
+                .labels
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                .collect();
+            sql.push_str(&format!(" AND f.entity_labels @> ${}::jsonb", next));
+            binds.push(Bind::Jsonb(serde_json::Value::Object(obj)));
+            next += 1;
+        }
         if let Some(t) = &query.fact_type {
             sql.push_str(&format!(" AND f.fact_type = ${}", next));
             binds.push(Bind::Text(t.as_str().to_string()));
@@ -598,6 +613,7 @@ impl FactStore for PgStore {
                 Bind::TextArray(a) => q.bind(a),
                 Bind::Timestamptz(t) => q.bind(*t),
                 Bind::I64(i) => q.bind(*i),
+                Bind::Jsonb(v) => q.bind(v),
             };
         }
         let rows = q.fetch_all(&self.pool).await?;
@@ -662,6 +678,7 @@ impl FactStore for PgStore {
                 Bind::TextArray(a) => q.bind(a),
                 Bind::Timestamptz(t) => q.bind(*t),
                 Bind::I64(i) => q.bind(*i),
+                Bind::Jsonb(v) => q.bind(v),
             };
         }
         let rows = q.fetch_all(&self.pool).await?;
@@ -676,17 +693,19 @@ enum Bind {
     TextArray(Vec<String>),
     Timestamptz(chrono::DateTime<chrono::Utc>),
     I64(i64),
+    /// A JSONB value (the merged label-containment object for `entity_labels @>`).
+    Jsonb(serde_json::Value),
 }
 
 /// Column list for get_fact (unaliased).
 pub(crate) const FACT_COLUMNS: &str = "id, fact_type, subject, body, confidence, supersedes, \
     event_time, ingested_at, entity_project, entity_issue, entity_pr, entity_agent, \
-    entity_run, entity_thread, entity_service, keyed, provenance_principal";
+    entity_run, entity_thread, entity_service, entity_labels, keyed, provenance_principal";
 
 /// Column list for fetch_by_keys (aliased to f).
 pub(crate) const FACT_COLUMNS_ALIAS: &str = "f.id, f.fact_type, f.subject, f.body, f.confidence, \
     f.supersedes, f.event_time, f.ingested_at, f.entity_project, f.entity_issue, f.entity_pr, \
-    f.entity_agent, f.entity_run, f.entity_thread, f.entity_service, f.keyed, \
+    f.entity_agent, f.entity_run, f.entity_thread, f.entity_service, f.entity_labels, f.keyed, \
     f.provenance_principal";
 
 #[cfg(test)]

@@ -1,0 +1,23 @@
+# Grype policy for the CI image scans (.github/workflows/docker.yml, both the
+# memkeys-server and inspector images). The gate is `severity-cutoff: critical`
+# (fail-build on Critical), so only Critical findings matter here.
+#
+# The entries below are Critical CVEs in the `perl-base` package of the Debian
+# `trixie-slim` base image. They are UNFIXABLE at build time today: the runtime
+# stage already runs `apt-get upgrade -y` (see Dockerfile) but Debian has not
+# yet published a patched `perl-base`, so these fail every image build —
+# including `main` — until a fix lands upstream. perl is not on the server's
+# runtime path (the service is a static Rust binary serving HTTP; it never
+# shells out to perl), so the practical exposure is negligible.
+#
+# These are intentionally scoped to `perl-base` and to the specific CVE ids so
+# the critical gate still fails on any OTHER critical finding. REMOVE each entry
+# once `apt-get upgrade` can pull a fixed `perl-base` (track Debian trixie
+# security updates for CVE-2026-151128 / CVE-2026-151129).
+ignore:
+  - vulnerability: CVE-2026-151128
+    package:
+      name: perl-base
+  - vulnerability: CVE-2026-151129
+    package:
+      name: perl-base

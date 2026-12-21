@@ -32,12 +32,20 @@ carries the server-resolved entity keys so the caller can cache them for
 subsequent keyed reads. Retries with the same idempotency key are safe — a
 duplicate push returns `duplicate: true` and writes nothing new.
 
+A client may also assert `entity.labels{}` (a `{string: string}` map) on the
+envelope. Labels carry no custody weight, so — unlike `entity.agent` — the
+server never overwrites them; it validates and echoes them back flattened as
+`labels.<k>` in `entity_keys_resolved`. See
+[Architecture — generic labels](/memkeys/architecture/#generic-labels) for the
+charset, the ≤16-labels-per-fact cap, and the storage model.
+
 ## 2 — Fetch by keys (the default path)
 
 ```
 GET /memory/facts
      ?entity.issue=…   &entity.pr=…   &entity.agent=…
      &entity.run=…     &entity.project=…  &entity.thread=…  &entity.service=…
+     &entity.labels.<k>=…   (repeatable — generic client-asserted labels)
      &type=decision|outcome|observation|learning|context   (optional)
      &as_of=<RFC3339>    (optional — point-in-time replay)
      &valid=current|all  (default: current — collapses supersession)
@@ -52,6 +60,14 @@ At least one `entity.*` key is required; multiple keys are ANDed
 `(entity, subject, type)`; `valid=all` returns the full history.
 `as_of` replays the world as of a past instant on both temporal axes: only
 facts whose event time is ≤ `as_of` **and** that had been recorded by then.
+
+`entity.labels.<k>=<v>` filters on the generic, client-asserted label map —
+the one open-ended keyed dimension beside the hard-coded canonical keys (see
+[Architecture — generic labels](/memkeys/architecture/#generic-labels)). Each
+label filter is repeatable and ANDs with the canonical keys and the tenant
+floor exactly like any other key, and **a single `entity.labels.<k>=<v>`
+satisfies the ≥1-key minimum on its own**. Label keys match
+`^[a-z][a-z0-9_]{0,31}$`; a malformed key is rejected, not ignored.
 
 This operation is deterministic: the same keys return the same set. No
 embeddings, no ranking, no drift.
@@ -70,6 +86,7 @@ POST /memory/search
          "entity.project": "…",
          "entity.issue":   "…",
          "entity.agent":   "…",
+         "entity.labels.<k>": "…",
          "fact.type":      "…",
          "category":       "…"
        },
@@ -84,7 +101,8 @@ POST /memory/search
 
 Search is **always bounded by the caller's tenant** — the floor is derived
 from the verified principal, never supplied by the client. Finer `scope`
-attributes are ANDed within that floor. Unknown scope keys and non-string
+attributes are ANDed within that floor, including `entity.labels.<k>` scope
+keys alongside the canonical `entity.*` keys. Unknown scope keys and non-string
 scope values are rejected (loudly, not ignored).
 
 Results are ranked against both vector tiers when the digest tier is enabled
