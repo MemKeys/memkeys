@@ -41,12 +41,19 @@ jobs:
           format: spdx-json
           artifact-name: sbom-memkeys.spdx.json
 
-      - name: Scan image with grype (fail on critical)
+      - name: Scan image with grype (fail on fixable critical)
         uses: anchore/scan-action@v6
         with:
           image: ${{ env.IMAGE_NAME }}:${{ github.sha }}
           fail-build: true
           severity-cutoff: critical
+          # Block only on critical CVEs that have an available fix. Base-image
+          # CVEs with no published fix (e.g. debian perl-base, FIXED-IN empty)
+          # are un-actionable — the runtime stage already runs `apt-get upgrade`,
+          # so there is nothing to patch until debian ships one. Same posture as
+          # deny.toml accepting unfixable advisories. A fixable critical still
+          # fails the build. Tracked: ISI-8467 board request 2026-12-21.
+          only-fixed: true
           output-format: table
 
   docker-inspector:
@@ -74,12 +81,14 @@ jobs:
           format: spdx-json
           artifact-name: sbom-memkeys-inspector.spdx.json
 
-      - name: Scan image with grype (fail on critical)
+      - name: Scan image with grype (fail on fixable critical)
         uses: anchore/scan-action@v6
         with:
           image: ${{ env.INSPECTOR_IMAGE_NAME }}:${{ github.sha }}
           fail-build: true
           severity-cutoff: critical
+          # See the server-image scan above: block only on fixable criticals.
+          only-fixed: true
           output-format: table
 
   deny:
