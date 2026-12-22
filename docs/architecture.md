@@ -214,8 +214,10 @@ default to `{}`; there is no backfill.
 Four rules keep the dimension safe and bounded:
 
 - **Key charset** `^[a-z][a-z0-9_]{0,31}$` — narrow enough to reflect verbatim
-  into a query-param name (`entity.labels.<k>`) and a future traversal node kind
-  (`labels.<k>`). A key that collides with a canonical key name is rejected.
+  into a query-param name (`entity.labels.<k>`) and a traversal node kind
+  (`labels.<k>`); it excludes `|`, `%`, and `.`, so the kind segment stays a
+  single injective node-id token. A key that collides with a canonical key name
+  is rejected.
 - **Value** — a non-empty string, ≤256 characters.
 - **Cap** — at most **16 labels per fact**, bounding index fan-out.
 - **Client-asserted, never custody-overwritten.** Unlike `entity.agent` (bound
@@ -225,9 +227,13 @@ Four rules keep the dimension safe and bounded:
 
 On the read surfaces labels sit beside the canonical keys: Fetch filters with a
 repeatable `?entity.labels.<k>=<v>` (which satisfies the ≥1-key minimum on its
-own), and Search accepts `scope.entity.labels.<k>`. Graph traversal of label
-nodes (node kind `labels.<k>`, composite id `<tenant>|labels.<k>|<v>`) is a
-planned extension — the projection does not yet emit label nodes. See the
+own), and Search accepts `scope.entity.labels.<k>`. Labels are also **graph
+nodes**: the projection emits one `entity_fact` edge from each label node (kind
+`labels.<k>`, composite id `<tenant>|labels.<k>|<v>`) to the fact that carries
+it, exactly as the fixed entity dimensions do. Traverse accepts a `labels.<k>`
+start node — `out` lists the facts carrying a label, `in` from a fact lists its
+labels — under the same tenant floor, `not_found`-not-leak rule, and fanout /
+node budgets as any node (ADR-0005). See the
 [retrieval contract](/memkeys/retrieval-contract/) for the wire shapes.
 
 ### Physical layout

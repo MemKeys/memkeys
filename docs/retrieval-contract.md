@@ -123,7 +123,7 @@ excluded from the `hits` themselves — they are policy, not recall.
 
 ```
 POST /memory/graph/traverse
-     { "start": { "kind": "fact|entity_project|entity_issue|entity_agent|…",
+     { "start": { "kind": "fact|entity_project|entity_issue|entity_agent|labels.<k>|…",
                   "id": "<composite node id>" },
        "edges":     ["supersedes", "entity_fact", "produced_by", …],  // optional filter
        "direction": "out|in|both",
@@ -285,6 +285,18 @@ management read that is *not* augmented with a second `applicable_linters` block
 enum (`entity_project`). A raw value returns `not_found`, by design.
 `truncated: true` (with a `cursor`) tells you the walk hit its budget;
 truncation is surfaced, never hidden.
+
+**Generic labels as graph nodes.** Each client-asserted `entity.labels{}` pair
+projects a label node: a fact anchored with `labels.env=prod` can be reached by
+traversing from `start.kind = "labels.env"`, `start.id =
+"<tenant>|labels.env|prod"` (the dotted kind segment is `labels.<k>`; the value
+is the final segment). A label node links to its facts by the same
+`entity_fact` edge the fixed entity dimensions use — so `direction: "in"` from a
+fact lists its labels, and `direction: "out"` from a label node lists the facts
+carrying it. Labels anchor only `entity_fact` (never `produced_by` /
+`supersedes`), the tenant floor and the `not_found`-not-leak rule apply exactly
+as for any node, and a popular label is bounded by the same fanout / node budget
+as any other dense node.
 
 ## Error shape
 

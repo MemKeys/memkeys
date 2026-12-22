@@ -17,8 +17,8 @@ use std::sync::{Arc, OnceLock};
 use chrono::Utc;
 use memkeys_server::envelope::Envelope;
 use memkeys_server::graph::{
-    a2a_hint_local_id, node_id, Direction, EdgeType, GraphError, NodeKind, NodeRef, Scope,
-    TruncReason,
+    a2a_hint_local_id, label_node_id, node_id, Direction, EdgeType, GraphError, NodeKind, NodeRef,
+    Scope, TruncReason,
 };
 use memkeys_server::pg::PgStore;
 use memkeys_server::pg_graph::PgGraph;
@@ -133,8 +133,8 @@ fn proj_entity(proj: &str) -> serde_json::Value {
 
 fn entity_node(tenant: &str, kind: NodeKind, v: &str) -> NodeRef {
     NodeRef {
+        id: node_id(tenant, kind.clone(), v),
         kind,
-        id: node_id(tenant, kind, v),
     }
 }
 
@@ -358,6 +358,64 @@ async fn traverse_walks_from_entity_over_directions_and_filters() {
 
     // Default hydrate=false: topology only, no bodies.
     assert!(r.nodes.iter().all(|n| n.record.is_none()));
+}
+
+#[tokio::test]
+async fn traverse_from_a_label_node_reaches_the_fact() {
+    let x = ctx().await;
+    let e1 = ingest(
+        &x,
+        &envelope(gw_flush(
+            Some("status"),
+            "labeled",
+            serde_json::json!({ "project": "proj-1", "run": "run-1", "labels": { "env": "prod" } }),
+        )),
+    )
+    .await;
+    drain(&x).await;
+
+    // The label node `{tenant}|labels.env|prod` → the fact via entity_fact.
+    let start = NodeRef {
+        kind: NodeKind::Label { key: "env".into() },
+        id: label_node_id(&x.tenant, "env", "prod"),
+    };
+    let mut req = memkeys_server::graph::TraverseReq::new(&x.tenant, start);
+    req.depth = 1;
+    req.dir = Direction::Out;
+    let r = x.graph.traverse(&req).await.expect("label traverse");
+    let fact = node_id(&x.tenant, NodeKind::Fact, &e1.fact_id.to_string());
+    assert!(
+        r.nodes.iter().any(|n| n.id == fact),
+        "label node reaches its fact"
+    );
+    // Traverse RETURNS label nodes: the start is typed Label (not a fallback).
+    assert!(r
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, NodeKind::Label { key } if key == "env")));
+    assert!(r.edges.iter().any(|e| e.edge_type == EdgeType::EntityFact));
+
+    // Fail-closed: a label value never asserted is not_found, never a leak.
+    let missing = NodeRef {
+        kind: NodeKind::Label { key: "env".into() },
+        id: label_node_id(&x.tenant, "env", "staging"),
+    };
+    let req = memkeys_server::graph::TraverseReq::new(&x.tenant, missing);
+    assert!(matches!(
+        x.graph.traverse(&req).await,
+        Err(GraphError::NotFound)
+    ));
+
+    // Fail-closed: another tenant cannot traverse this tenant's label node.
+    let cross = NodeRef {
+        kind: NodeKind::Label { key: "env".into() },
+        id: label_node_id(&x.tenant, "env", "prod"),
+    };
+    let req = memkeys_server::graph::TraverseReq::new("other-tenant", cross);
+    assert!(matches!(
+        x.graph.traverse(&req).await,
+        Err(GraphError::NotFound)
+    ));
 }
 
 #[tokio::test]

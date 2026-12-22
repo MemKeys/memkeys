@@ -129,7 +129,7 @@ const RESERVED_LABEL_KEYS: &[&str] = &[
 /// A label key must match `^[a-z][a-z0-9_]{0,31}$` — lowercase ASCII, leading
 /// letter, `_`/digit tail, ≤32 chars. Hand-rolled to avoid a regex dependency
 /// (the rule is a fixed charset).
-fn label_key_is_valid(k: &str) -> bool {
+pub(crate) fn label_key_is_valid(k: &str) -> bool {
     let bytes = k.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_LABEL_KEY_LEN {
         return false;

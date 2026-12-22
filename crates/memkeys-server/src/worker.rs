@@ -224,7 +224,7 @@ async fn fetch_fact(
     let row: Option<FactRow> = sqlx::query_as(
         "SELECT id, tenant_id, event_time, ingested_at, entity_project, entity_issue, \
          entity_pr, entity_agent, entity_run, entity_thread, entity_service, \
-         counterpart_agent, provenance_principal, provenance_source_kind, supersedes \
+         counterpart_agent, provenance_principal, provenance_source_kind, supersedes, entity_labels \
          FROM facts WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
@@ -247,6 +247,7 @@ struct FactRow {
     entity_run: Option<String>,
     entity_thread: Option<String>,
     entity_service: Option<String>,
+    entity_labels: Option<serde_json::Value>,
     counterpart_agent: Option<String>,
     provenance_principal: String,
     provenance_source_kind: String,
@@ -277,9 +278,18 @@ impl From<FactRow> for ProcessedFact {
                 thread: r.entity_thread,
                 service: r.entity_service,
                 counterpart_agent: r.counterpart_agent,
-                // Labels are not used in edge derivation / vector filtering; the
-                // row this reconstructs from does not carry them (c2).
-                labels: Default::default(),
+                // Labels DO derive graph edges (ADR-0005 / ISI-8467): one
+                // entity_fact edge per label pair. Restore them from the stored
+                // JSONB object -- the same {k: v} shape Store writes (c2).
+                labels: r
+                    .entity_labels
+                    .and_then(|v| v.as_object().cloned())
+                    .map(|m| {
+                        m.into_iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             },
             keyed: true,
             provenance_principal: r.provenance_principal,
