@@ -236,6 +236,29 @@ labels — under the same tenant floor, `not_found`-not-leak rule, and fanout /
 node budgets as any node (ADR-0005). See the
 [retrieval contract](/memkeys/retrieval-contract/) for the wire shapes.
 
+### The execution-memory keyset (ADR-0006)
+
+The Agent Substrate programs against the canonical keys above through a thin,
+swappable **execution-memory port** (a sibling of the frozen Dispatcher port, not
+a change to it). The port needs no new key and no new op — it reuses the existing
+keyset with one fixed mapping from Substrate identity:
+
+| Substrate identity | Canonical key | Stability | Role |
+|---|---|---|---|
+| **Session** (spans a task's runs) | `entity.service` | stable across suspend→relaunch | the resume anchor |
+| **Run** (one dispatch) | `entity.run` | fresh every launch | live-run anchor; never a resume key |
+| **Actor** (logical role) | `fact.subject` = `exec:<actor>[:<topic>]` | producer-controlled | discriminator + supersession grain |
+| **Work item** | `entity.project`/`issue`/`pr` | asserted/enriched | work binding |
+
+The logical actor lives in `fact.subject`, **not** `entity.agent` — the latter is
+custody-overwritten by the principal, so a shared-principal crew could not
+otherwise tell its actors apart (ADR-0003). Each logical entry kind binds to one
+`(source.kind, fact.type)` per the § per-source matrix: `checkpoint`/`learning`
+ride the relaunch-stable `telemetry_learning` anchor (`service`/`project`), while
+`progress`/`settle`/`exchange` ride the ephemeral `run`/`thread` anchors. MemKeys
+is one implementation behind the port; see
+[ADR-0006](adr/ADR-0006-execution-memory-seam.md).
+
 ### Physical layout
 
 "Postgres + pgvector" is not one table — it is one database holding the source
