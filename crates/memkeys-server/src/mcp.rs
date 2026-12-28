@@ -990,7 +990,9 @@ mod tests {
             "entity":{"service":"substrate-sess-7","project":"ctremixer"},
             "fact":{"type":"context","subject":"exec:planner:checkpoint","body":{"next_step":"DRAFT_outline"}}
         }}}}"#;
-        let r = handle_line(&svc, v, &admission(), cp_v1).await.expect("reply");
+        let r = handle_line(&svc, v, &admission(), cp_v1)
+            .await
+            .expect("reply");
         assert!(
             r.result.as_ref().unwrap().get("isError").is_none(),
             "checkpoint v1 store: {:?}",
@@ -1003,7 +1005,9 @@ mod tests {
             "entity":{"service":"substrate-sess-7","project":"ctremixer"},
             "fact":{"type":"context","subject":"exec:planner:checkpoint","body":{"next_step":"WRITE_sections"}}
         }}}}"#;
-        let r = handle_line(&svc, v, &admission(), cp_v2).await.expect("reply");
+        let r = handle_line(&svc, v, &admission(), cp_v2)
+            .await
+            .expect("reply");
         assert!(
             r.result.as_ref().unwrap().get("isError").is_none(),
             "checkpoint v2 store: {:?}",
@@ -1013,9 +1017,14 @@ mod tests {
         // Resume: fetch newest context facts on the stable session anchor. The port
         // selects the newest row whose subject is the actor's checkpoint subject.
         let resume = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_fetch","arguments":{"entity.service":"substrate-sess-7","type":"context","limit":16}}}"#;
-        let resp = handle_line(&svc, v, &admission(), resume).await.expect("reply");
+        let resp = handle_line(&svc, v, &admission(), resume)
+            .await
+            .expect("reply");
         let result = resp.result.expect("ok reply");
-        assert!(result.get("isError").is_none(), "resume should succeed: {result}");
+        assert!(
+            result.get("isError").is_none(),
+            "resume should succeed: {result}"
+        );
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(
             text.contains("exec:planner:checkpoint"),
@@ -1024,7 +1033,9 @@ mod tests {
         // Resume relies on newest-first ordering: the port picks the FIRST row
         // matching the actor's checkpoint subject. v2 (WRITE_sections) must sort
         // ahead of the stale v1 (DRAFT_outline), so the actor resumes from v2.
-        let newest = text.find("WRITE_sections").expect("newest checkpoint present");
+        let newest = text
+            .find("WRITE_sections")
+            .expect("newest checkpoint present");
         let stale = text.find("DRAFT_outline").expect("history still queryable");
         assert!(
             newest < stale,
