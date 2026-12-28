@@ -306,6 +306,31 @@ All errors share one taxonomy — `unauthenticated`, `forbidden`,
 call is a *successful* JSON-RPC reply with `isError: true` and the same error
 body as content, so the two surfaces stay in parity.
 
+## Execution-memory seam (ADR-0006)
+
+The Agent Substrate reads and writes agent-execution memory through a thin,
+swappable **execution-memory port** — a sibling of the frozen Dispatcher port.
+The port adds no fifth operation: every port call is one of the four above with
+a fixed envelope template, and MemKeys is one implementation behind it.
+
+The port keys execution memory on the **Substrate session** (stable across
+suspend→relaunch → `entity.service`), the **run** (ephemeral dispatch →
+`entity.run`), and the **logical actor** (→ `fact.subject` under the reserved
+`exec:<actor>[:<topic>]` grammar — *never* `entity.agent`, which the server
+overwrites with the principal). A relaunched actor's first call is `Resume`: a
+newest-first **Fetch by keys** on its session anchor —
+
+```
+GET /memory/facts?entity.service=<session>&type=context&limit=16
+  → port returns the newest fact whose subject is exec:<actor>:checkpoint
+```
+
+Each logical entry kind binds to one `(source.kind, fact.type)`: `checkpoint`
+and `learning` ride the relaunch-stable `telemetry_learning` anchor; `progress`
+/ `settle` / `exchange` ride the ephemeral `run` / `thread` anchors and are read
+back by work item. See [ADR-0006](https://github.com/MemKeys/memkeys/blob/main/docs/adr/ADR-0006-execution-memory-seam.md)
+for the full port interface, keyset, and wire binding.
+
 ## Inspector
 
 The [Inspector UI](https://github.com/MemKeys/memkeys/tree/main/frontend)

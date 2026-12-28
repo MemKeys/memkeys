@@ -972,6 +972,77 @@ mod tests {
         );
     }
 
+    /// ADR-0006 execution-memory seam (ISI-8603): the generalized `exec:<actor>`
+    /// keyset. A Substrate actor's `checkpoint` entry is a `telemetry_learning`
+    /// fact typed `context`, subject `exec:<actor>:checkpoint`, anchored on the
+    /// relaunch-stable `entity.service` (the Substrate session). `Resume` is the
+    /// same newest-first `memory_fetch` ADR-0003 blessed — proving the frozen port
+    /// rides the existing store/fetch mechanics with zero server change, and that
+    /// a relaunched actor recovers its NEWEST checkpoint, not a stale one.
+    #[tokio::test]
+    async fn exec_checkpoint_resume_recovers_newest() {
+        let svc = service();
+        let v = &*verifier("tenant-substrate", i64::MAX);
+
+        // Dispatch #1: planner checkpoints v1 (earlier event_time).
+        let cp_v1 = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_store","arguments":{"envelope":{
+            "source":{"kind":"telemetry_learning","emitted_at":"2026-12-01T00:00:00Z"},
+            "entity":{"service":"substrate-sess-7","project":"ctremixer"},
+            "fact":{"type":"context","subject":"exec:planner:checkpoint","body":{"next_step":"DRAFT_outline"}}
+        }}}}"#;
+        let r = handle_line(&svc, v, &admission(), cp_v1)
+            .await
+            .expect("reply");
+        assert!(
+            r.result.as_ref().unwrap().get("isError").is_none(),
+            "checkpoint v1 store: {:?}",
+            r.result
+        );
+
+        // Dispatch #2 (after relaunch): planner checkpoints v2 — same service + subject.
+        let cp_v2 = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"envelope":{
+            "source":{"kind":"telemetry_learning","emitted_at":"2026-12-02T00:00:00Z"},
+            "entity":{"service":"substrate-sess-7","project":"ctremixer"},
+            "fact":{"type":"context","subject":"exec:planner:checkpoint","body":{"next_step":"WRITE_sections"}}
+        }}}}"#;
+        let r = handle_line(&svc, v, &admission(), cp_v2)
+            .await
+            .expect("reply");
+        assert!(
+            r.result.as_ref().unwrap().get("isError").is_none(),
+            "checkpoint v2 store: {:?}",
+            r.result
+        );
+
+        // Resume: fetch newest context facts on the stable session anchor. The port
+        // selects the newest row whose subject is the actor's checkpoint subject.
+        let resume = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_fetch","arguments":{"entity.service":"substrate-sess-7","type":"context","limit":16}}}"#;
+        let resp = handle_line(&svc, v, &admission(), resume)
+            .await
+            .expect("reply");
+        let result = resp.result.expect("ok reply");
+        assert!(
+            result.get("isError").is_none(),
+            "resume should succeed: {result}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("exec:planner:checkpoint"),
+            "resume must carry the exec checkpoint subject, got: {text}"
+        );
+        // Resume relies on newest-first ordering: the port picks the FIRST row
+        // matching the actor's checkpoint subject. v2 (WRITE_sections) must sort
+        // ahead of the stale v1 (DRAFT_outline), so the actor resumes from v2.
+        let newest = text
+            .find("WRITE_sections")
+            .expect("newest checkpoint present");
+        let stale = text.find("DRAFT_outline").expect("history still queryable");
+        assert!(
+            newest < stale,
+            "resume must recover the NEWEST checkpoint first (newest-first), got: {text}"
+        );
+    }
+
     #[tokio::test]
     async fn search_feature_disabled_is_iserror_when_module_off() {
         let svc = service();
